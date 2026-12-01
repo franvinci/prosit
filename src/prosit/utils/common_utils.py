@@ -383,10 +383,11 @@ def _alignments_to_moves(log, net, im, fm, name_to_trans):
     """Run A* alignments and project each trace to a list of
     ``(move_type, transition)`` tuples.
 
-    ``move_type`` ∈ {``'sync'``, ``'tau'``, ``'model_visible'``}. Log-moves are
-    dropped — they correspond to events the model could not consume and thus
-    produce no firing. The caller advances the log-event cursor only on
-    ``'sync'`` moves.
+    ``move_type`` ∈ {``'sync'``, ``'tau'``, ``'model_visible'``, ``'log'``}. A
+    log move (transition ``None``) is an event the model could not consume:
+    it produces no firing and no training row, but it keeps its place in the
+    sequence, so the caller advances the log-event cursor on it as it does
+    on a ``'sync'`` move.
 
     ``ret_tuple_as_trans_desc=True`` gives each step as
     ``((trace_t_name, model_t_name), (trace_label, model_label))``, which is
@@ -409,7 +410,9 @@ def _alignments_to_moves(log, net, im, fm, name_to_trans):
         for step in trace_align.get("alignment", []):
             (trace_t_name, model_t_name), (_trace_label, model_label) = step
             if model_t_name == '>>':
-                # Log move: event dropped, no firing.
+                # Log move: the event produces no firing, but it keeps its
+                # place in the trace so that the walks can step over it.
+                moves.append(('log', None))
                 continue
             t = name_to_trans.get(model_t_name)
             if t is None:
@@ -584,7 +587,7 @@ def _build_features(log, net, im, fm, act_to_resources, net_transition_labels, r
     last_activity_cols = ['last_activity_' + t_l for t_l in net_transition_labels]
     lead_cols = ["case_id", "transition", "transition_label", "resource", "enabled_t", "start_t", "end_t", "prev_enabled_transitions", "prev_enabled_resources", "res_workload", "resource_free_t", "candidate_workloads"] + label_data_attributes
 
-    n_rows = sum(len(activated) for activated in activated_per_trace)
+    n_rows = sum(1 for activated in activated_per_trace for move_type, _ in activated if move_type != 'log')
     if n_rows == 0:
         df = pd.DataFrame([], columns=lead_cols + resources + net_transition_labels + handover_from_cols + last_activity_cols)
         df['queue_length'] = 0
@@ -673,6 +676,9 @@ def _build_features(log, net, im, fm, act_to_resources, net_transition_labels, r
         else:
             current = (current_t, current_t.replace(tzinfo=utc).timestamp())
         for move_type, transition in activated:
+            if move_type == 'log':  # event the model cannot replay: step over it
+                j += 1
+                continue
             transition_label = transition.label
 
             prev_enabled_transitions = enabled_of[sid]
@@ -1007,6 +1013,9 @@ def _build_df_features_legacy(log, net, im, fm, act_to_resources, net_transition
         transition_enabled_times = dict()
         current_t = trace[0]["start:timestamp"]
         for move_type, transition in activated:
+            if move_type == 'log':  # event the model cannot replay: step over it
+                j += 1
+                continue
             transition_label = transition.label
 
             prev_enabled_transitions = return_enabled_transitions(net, marking)
